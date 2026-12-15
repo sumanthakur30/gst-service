@@ -31,25 +31,25 @@ public class GstComplianceController {
     }
 
     @PostMapping("/gstr-summary")
-    @Operation(summary = "Build GSTR-1 / 3B / HSN summary dataset from posted tax snapshots")
+    @Operation(summary = "Incomplete GSTR-1 / 3B / HSN prep summary from tax snapshots (filingReady=false; not GSTN filing)")
     public GstrSummaryResponse gstrSummary(@Valid @RequestBody GstrSummaryRequest request) {
         return complianceService.buildGstrSummary(request);
     }
 
     @PostMapping("/gstr-filing-pack")
-    @Operation(summary = "Build portal-oriented GSTR-1 / 3B JSON pack for filing prep (not live GSTN upload)")
+    @Operation(summary = "Incomplete GSTR-1 / 3B prep JSON — not filing-ready, not live GSTN upload or auto-submit")
     public GstrFilingPackResponse gstrFilingPack(@Valid @RequestBody GstrSummaryRequest request) {
         return complianceService.buildGstrFilingPack(request);
     }
 
     @PostMapping("/gstr-filing-upload")
-    @Operation(summary = "Push the filing pack to the configured GSP. Refuses without GST_GSP_BASE_URL. Never invents ARN.")
+    @Operation(summary = "Push incomplete prep pack to configured GSP only. Refuses without GST_GSP_BASE_URL. Never invents ARN or claims portal filed.")
     public GstrFilingUploadResponse gstrFilingUpload(@Valid @RequestBody GstrSummaryRequest request) {
         return filingUploadService.upload(request);
     }
 
     @PostMapping("/gst-recon-thin")
-    @Operation(summary = "Thin books vs portal recon with optional ITC books estimate")
+    @Operation(summary = "Thin books vs portal recon; ITC from PURCHASE_INVOICE snapshots (or override). Not a GSTN filing.")
     public com.shopmanagement.gstservice.api.GstApi.GstrReconResponse gstReconThin(
             @Valid @RequestBody com.shopmanagement.gstservice.api.GstApi.GstrReconRequest request) {
         return complianceService.buildThinRecon(request);

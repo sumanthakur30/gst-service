@@ -21,8 +21,9 @@ import com.shopmanagement.gstservice.compliance.GspClientProperties;
 public class GstFilingUploadService {
 
     private static final String DISCLAIMER =
-            "GSTR upload goes only to the configured GSP adapter. SugamFlow never invents an ARN "
-                    + "or marks a return filed without a provider acknowledgement.";
+            "GSTR upload pushes an incomplete prep pack to the configured GSP adapter only. "
+                    + "SugamFlow never invents an ARN, never auto-submits to GSTN, and never marks "
+                    + "a return filed without a provider acknowledgement. Pack filingReady=false.";
 
     private final GstComplianceService complianceService;
     private final GspClientProperties gsp;
