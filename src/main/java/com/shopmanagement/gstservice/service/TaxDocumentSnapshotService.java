@@ -15,7 +15,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shopmanagement.gstservice.api.GstApi.CreditNotePostRequest;
 import com.shopmanagement.gstservice.api.GstApi.DebitNotePostRequest;
 import com.shopmanagement.gstservice.api.GstApi.InvoiceNumberResponse;
-import com.shopmanagement.gstservice.api.GstApi.TaxCalculateRequest;
+import com.shopmanagement.gstservice.api.GstApi.PurchaseDocumentPostRequest;
 import com.shopmanagement.gstservice.api.GstApi.TaxCalculateResponse;
 import com.shopmanagement.gstservice.api.GstApi.TaxDocumentPostRequest;
 import com.shopmanagement.gstservice.api.GstApi.TaxDocumentSnapshotResponse;
@@ -131,6 +131,31 @@ public class TaxDocumentSnapshotService {
         return toResponse(snap);
     }
 
+    /**
+     * Inward purchase / GRN tax capture for books ITC. Callers (stock-service AP/GRN) post here;
+     * {@code supplierGstin} is stored as counterparty {@code buyerGstin}.
+     */
+    @Transactional
+    public TaxDocumentSnapshotResponse postPurchase(PurchaseDocumentPostRequest request) {
+        TaxDocumentPostRequest asPost = new TaxDocumentPostRequest(
+                request.sourceService(),
+                request.sourceType(),
+                request.sourceId(),
+                request.sourceNumber(),
+                DocumentType.PURCHASE_INVOICE,
+                request.documentDate(),
+                request.shopId(),
+                request.sellerGstRegistrationId(),
+                request.supplierGstin(),
+                request.supplierStateCode(),
+                request.placeOfSupplyState() != null ? request.placeOfSupplyState() : request.supplierStateCode(),
+                SupplyType.B2B,
+                false,
+                null,
+                request.tax());
+        return post(asPost);
+    }
+
     @Transactional
     public TaxDocumentSnapshotResponse postCreditNote(CreditNotePostRequest request) {
         long tenantId = TenantIds.require();
@@ -152,13 +177,16 @@ public class TaxDocumentSnapshotService {
             throw new IllegalArgumentException("returnAmount must be positive; stored as negative on credit note");
         }
 
-        double ratio = returnAmount / original.getGrandTotal().doubleValue();
+        double originalTotal = original.getGrandTotal().doubleValue();
+        if (Math.abs(originalTotal) < 0.009) {
+            throw new IllegalArgumentException("original grand total is zero; cannot scale credit note");
+        }
+        double ratio = returnAmount / Math.abs(originalTotal);
         if (ratio > 1.0) {
             throw new IllegalArgumentException("returnAmount cannot exceed original grand total");
         }
 
-        TaxCalculateResponse scaled = scaleFromOriginal(original, ratio);
-        List<TaxLineRequest> lineRequests = List.of();
+        ScaledNote scaled = scaleNoteFromOriginal(original, ratio, true);
 
         TaxDocumentSnapshot snap = buildSnapshot(
                 tenantId,
@@ -173,9 +201,10 @@ public class TaxDocumentSnapshotService {
                 original.getBuyerStateCode(),
                 original.getPlaceOfSupplyState(),
                 original.getSupplyType(),
-                scaled,
-                lineRequests,
+                scaled.response(),
+                scaled.lineRequests(),
                 original.getId());
+        applyScaledLineTaxes(snap, scaled.lineTaxes());
 
         snap = snapshotRepository.save(snap);
         return toResponse(snap);
@@ -202,13 +231,16 @@ public class TaxDocumentSnapshotService {
             throw new IllegalArgumentException("debitAmount must be positive");
         }
 
-        double ratio = debitAmount / original.getGrandTotal().doubleValue();
+        double originalTotal = original.getGrandTotal().doubleValue();
+        if (Math.abs(originalTotal) < 0.009) {
+            throw new IllegalArgumentException("original grand total is zero; cannot scale debit note");
+        }
+        double ratio = debitAmount / Math.abs(originalTotal);
         if (ratio > 1.0) {
             throw new IllegalArgumentException("debitAmount cannot exceed original grand total");
         }
 
-        TaxCalculateResponse scaled = scalePositiveFromOriginal(original, ratio);
-        List<TaxLineRequest> lineRequests = List.of();
+        ScaledNote scaled = scaleNoteFromOriginal(original, ratio, false);
 
         TaxDocumentSnapshot snap = buildSnapshot(
                 tenantId,
@@ -223,58 +255,114 @@ public class TaxDocumentSnapshotService {
                 original.getBuyerStateCode(),
                 original.getPlaceOfSupplyState(),
                 original.getSupplyType(),
-                scaled,
-                lineRequests,
+                scaled.response(),
+                scaled.lineRequests(),
                 original.getId());
+        applyScaledLineTaxes(snap, scaled.lineTaxes());
 
         snap = snapshotRepository.save(snap);
         return toResponse(snap);
     }
 
-    private TaxCalculateResponse scaleFromOriginal(TaxDocumentSnapshot original, double ratio) {
-        return new TaxCalculateResponse(
-                original.getTotalTax().compareTo(BigDecimal.ZERO) > 0,
-                original.getIgst().compareTo(BigDecimal.ZERO) > 0,
-                negate(original.getSubtotal(), ratio),
-                negate(original.getDiscount(), ratio),
-                negate(original.getTaxableValue(), ratio),
-                negate(original.getTotalTax(), ratio),
-                negate(original.getCgst(), ratio),
-                negate(original.getSgst(), ratio),
-                negate(original.getIgst(), ratio),
-                negate(original.getGrandTotal(), ratio),
-                List.of(),
-                0.0,
+    private static void applyScaledLineTaxes(TaxDocumentSnapshot snap, List<ScaledLineTax> lineTaxes) {
+        if (snap.getLines() == null || lineTaxes == null || lineTaxes.isEmpty()) {
+            return;
+        }
+        for (TaxLineSnapshot row : snap.getLines()) {
+            for (ScaledLineTax tax : lineTaxes) {
+                if (tax.lineNo() == row.getLineNo()) {
+                    row.setCgst(bd(tax.cgst()));
+                    row.setSgst(bd(tax.sgst()));
+                    row.setIgst(bd(tax.igst()));
+                    row.setCess(bd(tax.cess()));
+                    break;
+                }
+            }
+        }
+    }
+
+    /**
+     * Ratio-scale header totals and original lines (HSN / qty / rate preserved proportionally).
+     * Sign is negative for credit notes, positive for debit notes.
+     */
+    private ScaledNote scaleNoteFromOriginal(TaxDocumentSnapshot original, double ratio, boolean creditNote) {
+        double sign = creditNote ? -1.0 : 1.0;
+        List<TaxLineResult> lineResults = new ArrayList<>();
+        List<TaxLineRequest> lineRequests = new ArrayList<>();
+        List<ScaledLineTax> lineTaxes = new ArrayList<>();
+        if (original.getLines() != null) {
+            for (TaxLineSnapshot line : original.getLines()) {
+                int lineNo = line.getLineNo();
+                double taxable = round2(safeBd(line.getTaxableValue()) * ratio * sign);
+                double cgst = round2(safeBd(line.getCgst()) * ratio * sign);
+                double sgst = round2(safeBd(line.getSgst()) * ratio * sign);
+                double igst = round2(safeBd(line.getIgst()) * ratio * sign);
+                double cess = round2(safeBd(line.getCess()) * ratio * sign);
+                double lineTax = round2(cgst + sgst + igst);
+                double lineTotal = round2(safeBd(line.getLineTotal()) * ratio * sign);
+                double qty = round2(safeBd(line.getQuantity()) * ratio);
+                Double gstPct = line.getGstRatePercent() != null ? line.getGstRatePercent().doubleValue() : null;
+                lineResults.add(new TaxLineResult(
+                        lineNo,
+                        gstPct,
+                        taxable,
+                        lineTax,
+                        lineTotal,
+                        line.isTaxInclusive(),
+                        cess,
+                        null,
+                        "SCALED_FROM_ORIGINAL",
+                        line.getHsnSac()));
+                lineRequests.add(new TaxLineRequest(
+                        lineNo,
+                        line.getProductId(),
+                        line.getHsnSac(),
+                        qty,
+                        safeBd(line.getUnitPrice()),
+                        gstPct,
+                        round2(safeBd(line.getDiscount()) * ratio),
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        line.isTaxInclusive(),
+                        null));
+                lineTaxes.add(new ScaledLineTax(lineNo, cgst, sgst, igst, cess));
+            }
+        }
+
+        TaxCalculateResponse response = new TaxCalculateResponse(
+                original.getTotalTax().compareTo(BigDecimal.ZERO) != 0,
+                original.getIgst().compareTo(BigDecimal.ZERO) != 0,
+                round2(safeBd(original.getSubtotal()) * ratio * sign),
+                round2(safeBd(original.getDiscount()) * ratio * sign),
+                round2(safeBd(original.getTaxableValue()) * ratio * sign),
+                round2(safeBd(original.getTotalTax()) * ratio * sign),
+                round2(safeBd(original.getCgst()) * ratio * sign),
+                round2(safeBd(original.getSgst()) * ratio * sign),
+                round2(safeBd(original.getIgst()) * ratio * sign),
+                round2(safeBd(original.getGrandTotal()) * ratio * sign),
+                lineResults,
+                round2(safeBd(original.getCess()) * ratio * sign),
                 0.0,
                 original.getBusinessType(),
                 List.of());
+        return new ScaledNote(response, lineRequests, lineTaxes);
     }
 
-    private TaxCalculateResponse scalePositiveFromOriginal(TaxDocumentSnapshot original, double ratio) {
-        return new TaxCalculateResponse(
-                original.getTotalTax().compareTo(BigDecimal.ZERO) > 0,
-                original.getIgst().compareTo(BigDecimal.ZERO) > 0,
-                scale(original.getSubtotal(), ratio),
-                scale(original.getDiscount(), ratio),
-                scale(original.getTaxableValue(), ratio),
-                scale(original.getTotalTax(), ratio),
-                scale(original.getCgst(), ratio),
-                scale(original.getSgst(), ratio),
-                scale(original.getIgst(), ratio),
-                scale(original.getGrandTotal(), ratio),
-                List.of(),
-                0.0,
-                0.0,
-                original.getBusinessType(),
-                List.of());
+    private record ScaledNote(
+            TaxCalculateResponse response,
+            List<TaxLineRequest> lineRequests,
+            List<ScaledLineTax> lineTaxes) {
     }
 
-    private double negate(BigDecimal value, double ratio) {
-        return round2(value.doubleValue() * ratio * -1.0);
+    private record ScaledLineTax(int lineNo, double cgst, double sgst, double igst, double cess) {
     }
 
-    private double scale(BigDecimal value, double ratio) {
-        return round2(Math.abs(value.doubleValue()) * ratio);
+    private static double safeBd(BigDecimal value) {
+        return value == null ? 0.0 : value.doubleValue();
     }
 
     private Long resolveSellerRegistration(TaxDocumentPostRequest request, long tenantId) {
@@ -340,21 +428,25 @@ public class TaxDocumentSnapshotService {
                 row.setLineNo(line.lineNo());
                 if (req != null) {
                     row.setProductId(req.productId());
-                    row.setHsnSac(req.hsnSac());
+                    row.setHsnSac(req.hsnSac() != null ? req.hsnSac() : line.hsnSac());
                     row.setQuantity(bd(req.quantity()));
                     row.setUnitPrice(bd(req.unitPrice()));
                     row.setDiscount(bd(safe(req.discountAmount())));
                 } else {
+                    row.setHsnSac(line.hsnSac());
                     row.setQuantity(BigDecimal.ONE);
                     row.setUnitPrice(bd(line.lineTotal()));
                 }
                 row.setTaxableValue(bd(line.taxableValue()));
                 row.setGstRatePercent(line.gstPercentApplied() != null ? bd(line.gstPercentApplied()) : null);
                 double half = interState ? 0.0 : line.taxAmount() / 2.0;
-                double igst = interState ? line.taxAmount() : 0.0;
+                double igstAmt = interState ? line.taxAmount() : 0.0;
                 row.setCgst(bd(half));
                 row.setSgst(bd(half));
-                row.setIgst(bd(igst));
+                row.setIgst(bd(igstAmt));
+                if (line.cessAmount() != null) {
+                    row.setCess(bd(line.cessAmount()));
+                }
                 row.setLineTotal(bd(line.lineTotal()));
                 row.setTaxInclusive(line.taxInclusive());
                 lines.add(row);

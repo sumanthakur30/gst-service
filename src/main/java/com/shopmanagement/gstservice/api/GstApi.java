@@ -182,6 +182,10 @@ public final class GstApi {
     public record GstSlabResponse(String slabCode, double gstRatePercent, double cessPercent, String supplyNature) {
     }
 
+    /**
+     * Period request for GSTR prep. When the tenant has more than one active GST registration,
+     * {@code gstRegistrationId} is required — otherwise the API returns 400.
+     */
     public record GstrSummaryRequest(
             @NotNull LocalDate fromDate,
             @NotNull LocalDate toDate,
@@ -203,6 +207,10 @@ public final class GstApi {
             double grandTotal) {
     }
 
+    /**
+     * Books aggregation for GSTR prep. {@code filingReady} is always false — packs are incomplete
+     * prep JSON, not GSTN-validated returns.
+     */
     public record GstrSummaryResponse(
             LocalDate fromDate,
             LocalDate toDate,
@@ -215,7 +223,14 @@ public final class GstApi {
             String gstr1Json,
             String gstr3bJson,
             String hsnSummaryJson,
-            List<GstrDocumentRow> documents) {
+            List<GstrDocumentRow> documents,
+            boolean filingReady,
+            String disclaimer,
+            List<String> incompletenessNotes,
+            double itcEligibleFromPurchases,
+            int outwardDocumentCount,
+            int inwardDocumentCount,
+            Long gstRegistrationId) {
     }
 
     /** Thin books-vs-portal recon (portal values are manual stubs until GSP 2A/2B). */
@@ -246,10 +261,14 @@ public final class GstApi {
             int booksDocumentCount,
             Double itcBooksEstimate,
             List<GstrReconLine> lines,
-            String disclaimer) {
+            String disclaimer,
+            boolean filingReady,
+            double itcFromPurchaseSnapshots) {
     }
 
-    /** Portal-oriented GSTR-1 / 3B pack (prep JSON — not a live GSTN upload). */
+    /**
+     * Incomplete GSTR-1 / 3B prep pack — not filing-ready and not a live GSTN upload or auto-submit.
+     */
     public record GstrFilingPackResponse(
             LocalDate fromDate,
             LocalDate toDate,
@@ -257,7 +276,12 @@ public final class GstApi {
             int documentCount,
             String gstr1FilingJson,
             String gstr3bFilingJson,
-            String disclaimer) {
+            String disclaimer,
+            boolean filingReady,
+            List<String> incompletenessNotes,
+            String gstin,
+            double itcEligibleFromPurchases,
+            Long gstRegistrationId) {
     }
 
     /**
@@ -314,12 +338,35 @@ public final class GstApi {
             @NotNull LocalDate documentDate,
             @Size(max = 64) String shopId,
             Long sellerGstRegistrationId,
+            /**
+             * Counterparty GSTIN. For outward docs = buyer; for {@link DocumentType#PURCHASE_INVOICE}
+             * = supplier GSTIN (stock/GRN/AP callers).
+             */
             String buyerGstin,
             String buyerStateCode,
             String placeOfSupplyState,
             SupplyType supplyType,
             Boolean assignInvoiceNumber,
             @Size(max = 20) String invoiceSeriesPrefix,
+            @Valid @NotNull TaxCalculateRequest tax) {
+    }
+
+    /**
+     * Purchase / GRN inward tax document. Persists as {@link DocumentType#PURCHASE_INVOICE} and feeds
+     * books ITC in GSTR-3B prep (table 4 proxy). Not a portal filing.
+     */
+    public record PurchaseDocumentPostRequest(
+            @NotBlank @Size(max = 40) String sourceService,
+            @NotBlank @Size(max = 40) String sourceType,
+            @NotBlank @Size(max = 64) String sourceId,
+            @Size(max = 64) String sourceNumber,
+            @NotNull LocalDate documentDate,
+            @Size(max = 64) String shopId,
+            Long sellerGstRegistrationId,
+            /** Supplier GSTIN (stored on snapshot buyerGstin for counterparty). */
+            String supplierGstin,
+            String supplierStateCode,
+            String placeOfSupplyState,
             @Valid @NotNull TaxCalculateRequest tax) {
     }
 

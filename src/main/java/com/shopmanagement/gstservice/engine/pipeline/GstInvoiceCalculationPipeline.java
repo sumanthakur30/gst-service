@@ -211,6 +211,11 @@ public class GstInvoiceCalculationPipeline {
         if (!context.interState() && context.igst().signum() > 0) {
             warnings.add("Intra-state supply must not have IGST");
         }
+        if (context.reverseCharge() || context.lines().stream().anyMatch(GstLineContext::reverseChargeLine)) {
+            warnings.add(
+                    "Reverse charge flag is accepted but unused: tax liability is not flipped and GSTR "
+                            + "rchrg is not set. Do not treat this invoice as RCM-complete.");
+        }
         return warnings;
     }
 }

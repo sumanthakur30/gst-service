@@ -16,11 +16,13 @@ import com.shopmanagement.gstservice.api.GstApi.CreditNotePostRequest;
 import com.shopmanagement.gstservice.api.GstApi.DebitNotePostRequest;
 import com.shopmanagement.gstservice.api.GstApi.InvoiceNumberRequest;
 import com.shopmanagement.gstservice.api.GstApi.InvoiceNumberResponse;
+import com.shopmanagement.gstservice.api.GstApi.PurchaseDocumentPostRequest;
 import com.shopmanagement.gstservice.api.GstApi.TaxDocumentPostRequest;
 import com.shopmanagement.gstservice.api.GstApi.TaxDocumentSnapshotResponse;
 import com.shopmanagement.gstservice.service.InvoiceSeriesService;
 import com.shopmanagement.gstservice.service.TaxDocumentSnapshotService;
 
+import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
 
 @RestController
@@ -38,16 +40,25 @@ public class TaxDocumentController {
     }
 
     @PostMapping("/documents/post")
+    @Operation(summary = "Post a tax document snapshot (outward or PURCHASE_INVOICE inward)")
     public TaxDocumentSnapshotResponse post(@Valid @RequestBody TaxDocumentPostRequest request) {
         return snapshotService.post(request);
     }
 
+    @PostMapping("/documents/purchase")
+    @Operation(summary = "Post purchase/GRN inward tax document for books ITC (PURCHASE_INVOICE). Not a GSTN filing.")
+    public TaxDocumentSnapshotResponse postPurchase(@Valid @RequestBody PurchaseDocumentPostRequest request) {
+        return snapshotService.postPurchase(request);
+    }
+
     @PostMapping("/documents/credit-note")
+    @Operation(summary = "Post credit note scaled from original snapshot lines (prep CDNR; not portal filing)")
     public TaxDocumentSnapshotResponse postCreditNote(@Valid @RequestBody CreditNotePostRequest request) {
         return snapshotService.postCreditNote(request);
     }
 
     @PostMapping("/documents/debit-note")
+    @Operation(summary = "Post debit note scaled from original snapshot lines (prep CDNR; not portal filing)")
     public TaxDocumentSnapshotResponse postDebitNote(@Valid @RequestBody DebitNotePostRequest request) {
         return snapshotService.postDebitNote(request);
     }

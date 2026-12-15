@@ -27,4 +27,9 @@ public interface TaxDocumentSnapshotRepository extends JpaRepository<TaxDocument
     @EntityGraph(attributePaths = "lines", type = EntityGraph.EntityGraphType.LOAD)
     List<TaxDocumentSnapshot> findByTenantIdAndDocumentDateBetweenOrderByDocumentDateDescIdDesc(
             Long tenantId, LocalDate from, LocalDate to, Pageable pageable);
+
+    /** Multi-GSTIN: GSTR loads scoped to one registration. */
+    @EntityGraph(attributePaths = "lines", type = EntityGraph.EntityGraphType.LOAD)
+    List<TaxDocumentSnapshot> findByTenantIdAndSellerGstRegistrationIdAndDocumentDateBetweenOrderByDocumentDateDescIdDesc(
+            Long tenantId, Long sellerGstRegistrationId, LocalDate from, LocalDate to);
 }

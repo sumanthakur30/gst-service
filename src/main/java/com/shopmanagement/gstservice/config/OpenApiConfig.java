@@ -17,8 +17,11 @@ public class OpenApiConfig {
         return new OpenAPI()
                 .info(new Info()
                         .title("SugamFlow GST Service API")
-                        .description("Enterprise GST calculation, validation, compliance snapshots")
-                        .version("2.0"))
+                        .description("Enterprise GST calculation, validation, and compliance snapshots. "
+                                + "GSTR-1/3B endpoints return incomplete prep packs (filingReady=false) — "
+                                + "not GSTN-validated returns and not portal auto-submit. "
+                                + "RCM liability is unused. Purchase/GRN posts feed books ITC only.")
+                        .version("2.1"))
                 .addSecurityItem(new SecurityRequirement().addList("bearerAuth"))
                 .components(new Components().addSecuritySchemes("bearerAuth",
                         new SecurityScheme()
